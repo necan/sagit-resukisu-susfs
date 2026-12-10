@@ -39,9 +39,43 @@ def stage_pre_hooks(tree: pathlib.Path) -> None:
     else:
         print("  [=] include/linux/susfs_def.h: 已无 <linux/bits.h>")
 
-    # 2) fs/proc/task_mmu.c: Hunk #4 (show_smap without smaps_rollup)
+    # 2) fs/proc/task_mmu.c:
+    #    2a) 4.4.78 没有 show_vma_header_prefix()，在 show_map_vma() 之前补一个等价 static helper
+    #    2b) 无 smaps_rollup 的 4.4.78 show_smap() 移植 Hunk #4（SUS_MAP 隐藏）
     task_mmu = tree / "fs/proc/task_mmu.c"
     s = task_mmu.read_text(encoding="utf-8")
+    vma_hdr_helper = (
+        "#ifdef CONFIG_KSU_SUSFS_OPEN_REDIRECT\n"
+        "static void\n"
+        "show_vma_header_prefix(struct seq_file *m, unsigned long start,\n"
+        "\t\t       unsigned long end, vm_flags_t flags,\n"
+        "\t\t       unsigned long long pgoff, dev_t dev,\n"
+        "\t\t       unsigned long ino)\n"
+        "{\n"
+        "\tseq_setwidth(m, 25 + sizeof(void *) * 6 - 1);\n"
+        "\tseq_printf(m, \"%08lx-%08lx %c%c%c%c %08llx %02x:%02x %lu \",\n"
+        "\t\t   start,\n"
+        "\t\t   end,\n"
+        "\t\t   flags & VM_READ ? 'r' : '-',\n"
+        "\t\t   flags & VM_WRITE ? 'w' : '-',\n"
+        "\t\t   flags & VM_EXEC ? 'x' : '-',\n"
+        "\t\t   flags & VM_MAYSHARE ? 's' : 'p',\n"
+        "\t\t   pgoff,\n"
+        "\t\t   MAJOR(dev), MINOR(dev), ino);\n"
+        "}\n"
+        "#endif\n\n"
+    )
+    show_map_anchor = "static void\nshow_map_vma(struct seq_file *m, struct vm_area_struct *vma, int is_pid)\n"
+    if "show_vma_header_prefix(struct seq_file *m" in s:
+        print("  [=] fs/proc/task_mmu.c: show_vma_header_prefix() 已存在")
+    elif s.count(show_map_anchor) == 1:
+        s = s.replace(show_map_anchor, vma_hdr_helper + show_map_anchor, 1)
+        changed.append("fs/proc/task_mmu.c: 补 4.4.78 缺失的 show_vma_header_prefix() helper")
+    else:
+        raise SystemExit(
+            f"[!] fs/proc/task_mmu.c: 未找到 show_map_vma() 锚点（命中 {s.count(show_map_anchor)} 次）"
+        )
+
     old_smap = (
         "\tmemset(&mss, 0, sizeof mss);\n"
         "\t/* mmap_sem is held in m_start */\n"
@@ -61,12 +95,13 @@ def stage_pre_hooks(tree: pathlib.Path) -> None:
     if "if (vma->vm_file && SUSFS_IS_INODE_SUS_MAP(file_inode(vma->vm_file)))" in s:
         print("  [=] fs/proc/task_mmu.c: show_smap SUS_MAP 已存在")
     elif s.count(old_smap) == 1:
-        write_lf(task_mmu, s.replace(old_smap, new_smap, 1))
+        s = s.replace(old_smap, new_smap, 1)
         changed.append("fs/proc/task_mmu.c: 移植 show_smap() SUS_MAP 隐藏 (= Hunk #4)")
     else:
         raise SystemExit(
             f"[!] fs/proc/task_mmu.c: 未找到 4.4.78 show_smap() 锚点（命中 {s.count(old_smap)} 次）"
         )
+    write_lf(task_mmu, s)
 
     # 3) kernel/sys.c: Hunk #4 (SYSCALL_DEFINE1(newuname) in 4.4.78)
     sys_c = tree / "kernel/sys.c"
