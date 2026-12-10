@@ -1,0 +1,54 @@
+# Xiaomi Mi 6 (`sagit`) — ReSukiSU (BakaSU) + SUSFS v2.4.0 内核构建仓库
+
+面向 **小米 6 (`sagit`) MIUI 10 (`V10.3.1.0.OCACNXM`, Android 8.0.0, Linux 4.4.78, msm8998)** 的 GitHub Actions 自动构建仓库。
+
+## 特性摘要
+- **内核基线**：`MiCode/Xiaomi_Kernel_OpenSource` 分支 `sagit-o-oss`（精确匹配 `4.4.78`、`sagit_user_defconfig`）
+- **Root 方案**：[Baka-SU/BakaSU](https://github.com/Baka-SU/BakaSU)（原 ReSukiSU，支持 Android 8.0 / SDK 26 与非 SAR `/init.rc`）
+- **隐藏方案**：SUSFS **v2.4.0**（4.4 专用内核补丁 + BakaSU inline hooks + `CONFIG_KSU_SUSFS_PRIORITY_UID_FILTER`）
+- **4.4.78 专项适配**：
+  - 移除 `include/linux/susfs_def.h` 在 4.4 不存在的 `<linux/bits.h>`
+  - 移植 `fs/proc/task_mmu.c`（无 `smaps_rollup` 的 `show_smap`）与 `kernel/sys.c`（4.4 `newuname`）两处补丁差异
+  - 去掉 `KernelSU/kernel/Kconfig` 对 4.4 不存在的 `THREAD_INFO_IN_TASK` 依赖（arm64 `thread_info.flags` 为 64 位）
+  - 显式启用 `CONFIG_OVERLAY_FS=y`（`sagit_user_defconfig` 原生未开启）
+- **内置驱动**：
+  - 音频：`CONFIG_SND_SOC_MSM8998=y` 已原生内置于 `sagit-o-oss`
+  - Wi-Fi：默认内置同版本 4.4.78（LineageOS 15.1 `msm8998` 锁定提交）的 `qcacld-3.0` + `qca-wifi-host-cmn` + `fw-api`，并启用 WCN3990 / `CONFIG_HELIUMPLUS=y`，无需替换 `/vendor/lib/modules/qca_cld3_wlan.ko`
+
+## 使用方法
+
+### 1. 推送到 GitHub 并触发构建
+```bash
+git init -b main
+git add .
+git commit -m "Initial sagit ReSukiSU + SUSFS v2.4.0 build"
+git remote add origin https://github.com/<你的用户名>/sagit-resukisu-susfs.git
+git push -u origin main
+```
+进入 GitHub 仓库 → **Actions** → **Build ReSukiSU + SUSFS kernel for Xiaomi Mi 6 (sagit, MIUI 10 / Android 8.0)** → **Run workflow**（默认 `variant=susfs`、`builtin_wlan=true`）。
+
+构建完成后可在 **Releases (`latest-susfs`)** 或 **Artifacts** 下载：
+- `Image.gz-dtb-susfs`：裸内核镜像（推荐用于本地重打包测试）
+- `sagit-resukisu-susfs.zip`：AnyKernel3 刷机包
+- `kernel-susfs.config` / `SHA256SUMS.txt`
+
+### 2. 重要提醒：先恢复干净的官版 Boot Ramdisk（卸载 Magisk）
+> **小米 6 (Android 8.0) 为非 SAR 设备**，Magisk 30.7 会修改 `boot.img` 的 ramdisk（`magiskinit`）。
+> 若直接把 KernelSU 内核打包到含 Magisk ramdisk 的 `boot.img` 中，可能导致 Magisk 与 KernelSU 冲突或无法开机！
+
+推荐安全流程：
+1. **先备份当前 `boot` 分区**（已含 Magisk，作为救砖保底）。
+2. 获取 **干净的 MIUI 10 `V10.3.1.0.OCACNXM` 官方 `boot.img`**（可在 Magisk App 内点「卸载 Magisk → 还原原厂镜像」，或从 `/data/magisk_backup_*` / 官方线刷包提取 `boot.img`）。
+3. 使用本仓库 `tools/repack_boot.py` 将 `Image.gz-dtb-susfs` 替换进**干净官版 `boot.img`**：
+   ```bash
+   python tools/repack_boot.py stock_boot.img Image.gz-dtb-susfs sagit_ksu_susfs_boot.img
+   ```
+4. **先用 `fastboot boot` 临时启动测试（不写入分区，重启即可恢复）**：
+   ```bash
+   adb reboot bootloader
+   fastboot boot sagit_ksu_susfs_boot.img
+   ```
+5. 验证开机、Wi-Fi、声音、蓝牙正常，并安装 BakaSU / ReSukiSU 管理器确认 Root 与 SUSFS v2.4.0 生效后，再考虑正式刷入：
+   ```bash
+   fastboot flash boot sagit_ksu_susfs_boot.img
+   ```
