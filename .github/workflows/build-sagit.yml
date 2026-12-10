@@ -172,7 +172,7 @@ jobs:
           # CC 覆盖：小米 CAF 树的 Makefile 用 scripts/gcc-wrapper.py 包装 CC（依赖 python2），CI 上无 python2
           make O=out -j"$(nproc)" \
                CC="${CROSS_COMPILE}gcc" \
-               KCFLAGS="-Wno-error" HOSTCFLAGS="-fcommon"
+               KCFLAGS="-Wno-error -mstrict-align" HOSTCFLAGS="-fcommon"
           ls -la out/arch/arm64/boot/
 
       - name: Verify built symbols (SUSFS + builtin WLAN)
