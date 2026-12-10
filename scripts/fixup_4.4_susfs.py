@@ -101,7 +101,8 @@ def stage_pre_hooks(tree: pathlib.Path) -> None:
         raise SystemExit(
             f"[!] fs/proc/task_mmu.c: 未找到 4.4.78 show_smap() 锚点（命中 {s.count(old_smap)} 次）"
         )
-    write_lf(task_mmu, s)
+    if s != task_mmu.read_text(encoding="utf-8"):
+        write_lf(task_mmu, s)
 
     # 3) fs/proc/base.c: 4.4.78 无 <linux/cpufreq_times.h>，patch fuzz 会把
     #    #include <linux/susfs_def.h> 贴进 #ifdef CONFIG_HARDWALL 里面（arm64 未开启），
@@ -124,6 +125,24 @@ def stage_pre_hooks(tree: pathlib.Path) -> None:
         sb_fixed = sb_clean.replace(posix_inc + hardwall, posix_inc + inc_block + hardwall, 1)
         write_lf(base_c, sb_fixed)
         changed.append("fs/proc/base.c: 将 #include <linux/susfs_def.h> 移出 #ifdef CONFIG_HARDWALL")
+
+    # 3b) fs/proc/cmdline.c: 4.4.78 未间接包含 <linux/jump_label.h>，static_branch_likely() 需要它
+    cmdline_c = tree / "fs/proc/cmdline.c"
+    scmd = cmdline_c.read_text(encoding="utf-8")
+    if "#include <linux/jump_label.h>" in scmd:
+        print("  [=] fs/proc/cmdline.c: 已包含 <linux/jump_label.h>")
+    elif "#include <linux/seq_file.h>\n" in scmd:
+        write_lf(
+            cmdline_c,
+            scmd.replace(
+                "#include <linux/seq_file.h>\n",
+                "#include <linux/seq_file.h>\n#ifdef CONFIG_KSU_SUSFS_SPOOF_CMDLINE_OR_BOOTCONFIG\n#include <linux/jump_label.h>\n#endif\n",
+                1,
+            ),
+        )
+        changed.append("fs/proc/cmdline.c: 补 #include <linux/jump_label.h>")
+    else:
+        raise SystemExit("[!] fs/proc/cmdline.c: 未找到 #include <linux/seq_file.h>")
 
     # 4) kernel/sys.c: Hunk #4 (SYSCALL_DEFINE1(newuname) in 4.4.78)
     sys_c = tree / "kernel/sys.c"
@@ -195,6 +214,36 @@ def stage_pre_hooks(tree: pathlib.Path) -> None:
             print("  [=] KernelSU/kernel/Kconfig: KSU_SUSFS 依赖已适配 4.4")
         else:
             raise SystemExit("[!] KernelSU/kernel/Kconfig: 未找到预期的 config KSU_SUSFS 依赖行")
+
+    # 6) KernelSU/kernel/feature/selinux_hide/selinux_hide_auto.c:
+    #    Linux 4.4 没有 kmemdup_nul()（4.7 引入），补一个等价 static inline 兼容实现
+    se_hide = tree / "KernelSU/kernel/feature/selinux_hide/selinux_hide_auto.c"
+    if se_hide.is_file():
+        shs = se_hide.read_text(encoding="utf-8")
+        anchor_se = "static bool ksu_selinux_hide_keep_backup __read_mostly = false;\n"
+        kmemdup_compat = (
+            "#if LINUX_VERSION_CODE < KERNEL_VERSION(4, 7, 0)\n"
+            "static inline char *kmemdup_nul(const char *s, size_t len, gfp_t gfp)\n"
+            "{\n"
+            "\tchar *buf;\n"
+            "\tif (!s)\n"
+            "\t\treturn NULL;\n"
+            "\tbuf = kmalloc(len + 1, gfp);\n"
+            "\tif (buf) {\n"
+            "\t\tmemcpy(buf, s, len);\n"
+            "\t\tbuf[len] = '\\0';\n"
+            "\t}\n"
+            "\treturn buf;\n"
+            "}\n"
+            "#endif\n\n"
+        )
+        if "static inline char *kmemdup_nul(" in shs:
+            print("  [=] selinux_hide_auto.c: kmemdup_nul() 兼容已存在")
+        elif shs.count(anchor_se) == 1:
+            write_lf(se_hide, shs.replace(anchor_se, kmemdup_compat + anchor_se, 1))
+            changed.append("KernelSU/kernel/feature/selinux_hide/selinux_hide_auto.c: 补 4.4 缺失的 kmemdup_nul()")
+        else:
+            raise SystemExit("[!] selinux_hide_auto.c: 未找到 ksu_selinux_hide_keep_backup 锚点")
 
     print("pre-hooks fixup 完成:")
     for c in changed:
