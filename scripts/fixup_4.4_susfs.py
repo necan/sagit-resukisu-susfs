@@ -103,7 +103,29 @@ def stage_pre_hooks(tree: pathlib.Path) -> None:
         )
     write_lf(task_mmu, s)
 
-    # 3) kernel/sys.c: Hunk #4 (SYSCALL_DEFINE1(newuname) in 4.4.78)
+    # 3) fs/proc/base.c: 4.4.78 无 <linux/cpufreq_times.h>，patch fuzz 会把
+    #    #include <linux/susfs_def.h> 贴进 #ifdef CONFIG_HARDWALL 里面（arm64 未开启），
+    #    导致 SUSFS_IS_INODE_OPEN_REDIRECT / SUSFS_IS_INODE_SUS_MAP 未定义 -> 移出到 #ifdef 外。
+    base_c = tree / "fs/proc/base.c"
+    sb = base_c.read_text(encoding="utf-8")
+    inc_block = (
+        "#if defined(CONFIG_KSU_SUSFS_SUS_MAP) || defined(CONFIG_KSU_SUSFS_OPEN_REDIRECT)\n"
+        "#include <linux/susfs_def.h>\n"
+        "#endif // #if defined(CONFIG_KSU_SUSFS_SUS_MAP) || defined(CONFIG_KSU_SUSFS_OPEN_REDIRECT)\n"
+    )
+    posix_inc = "#include <linux/posix-timers.h>\n"
+    hardwall = "#ifdef CONFIG_HARDWALL\n"
+    if posix_inc + inc_block + hardwall in sb:
+        print("  [=] fs/proc/base.c: susfs_def.h 已位于 CONFIG_HARDWALL 之外")
+    else:
+        sb_clean = sb.replace(inc_block, "")
+        if sb_clean.count(posix_inc + hardwall) != 1:
+            raise SystemExit("[!] fs/proc/base.c: 未找到 posix-timers.h + CONFIG_HARDWALL 锚点")
+        sb_fixed = sb_clean.replace(posix_inc + hardwall, posix_inc + inc_block + hardwall, 1)
+        write_lf(base_c, sb_fixed)
+        changed.append("fs/proc/base.c: 将 #include <linux/susfs_def.h> 移出 #ifdef CONFIG_HARDWALL")
+
+    # 4) kernel/sys.c: Hunk #4 (SYSCALL_DEFINE1(newuname) in 4.4.78)
     sys_c = tree / "kernel/sys.c"
     s = sys_c.read_text(encoding="utf-8")
     old_uname = (
