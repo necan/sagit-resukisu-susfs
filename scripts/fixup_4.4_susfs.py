@@ -245,6 +245,30 @@ def stage_pre_hooks(tree: pathlib.Path) -> None:
         else:
             raise SystemExit("[!] selinux_hide_auto.c: 未找到 ksu_selinux_hide_keep_backup 锚点")
 
+    # 6b) fs/namespace.c: 修复小米 sagit-o-oss 遗留的 mnt->mnt.data 双重释放（Double-Free）Bug：
+    #     free_vfsmnt() 已调用 kfree(mnt->mnt.data)，但 vfs_kern_mount()/clone_mnt() 的错误路径
+    #     在调用 free_vfsmnt(mnt) 前又重复 kfree(mnt->mnt.data)，导致 Android 8.0 首次挂载
+    #     sdcardfs (derive_gid 失败回退) 时直接破坏 kmalloc freelist 引发 Kernel Panic。
+    ns_c = tree / "fs/namespace.c"
+    if ns_c.is_file():
+        sns = ns_c.read_text(encoding="utf-8")
+        dup_free_1 = "\tif (IS_ERR(root)) {\n\t\tkfree(mnt->mnt.data);\n\t\tmnt_free_id(mnt);\n\t\tfree_vfsmnt(mnt);\n"
+        fix_free_1 = "\tif (IS_ERR(root)) {\n\t\tmnt_free_id(mnt);\n\t\tfree_vfsmnt(mnt);\n"
+        dup_free_2 = " out_free:\n\tkfree(mnt->mnt.data);\n\tmnt_free_id(mnt);\n\tfree_vfsmnt(mnt);\n"
+        fix_free_2 = " out_free:\n\tmnt_free_id(mnt);\n\tfree_vfsmnt(mnt);\n"
+        ns_changed = False
+        if dup_free_1 in sns:
+            sns = sns.replace(dup_free_1, fix_free_1, 1)
+            ns_changed = True
+        if dup_free_2 in sns:
+            sns = sns.replace(dup_free_2, fix_free_2, 1)
+            ns_changed = True
+        if ns_changed:
+            write_lf(ns_c, sns)
+            changed.append("fs/namespace.c: 移除 vfs_kern_mount()/clone_mnt() 重复的 kfree(mnt->mnt.data)")
+        else:
+            print("  [=] fs/namespace.c: 已无重复 kfree(mnt->mnt.data)")
+
     print("pre-hooks fixup 完成:")
     for c in changed:
         print("  - " + c)
