@@ -116,7 +116,7 @@ def stage_pre_hooks(tree: pathlib.Path) -> None:
     )
     posix_inc = "#include <linux/posix-timers.h>\n"
     hardwall = "#ifdef CONFIG_HARDWALL\n"
-    if posix_inc + inc_block + hardwall in sb:
+    if inc_block + hardwall in sb:
         print("  [=] fs/proc/base.c: susfs_def.h 已位于 CONFIG_HARDWALL 之外")
     else:
         sb_clean = sb.replace(inc_block, "")
@@ -216,9 +216,11 @@ def stage_pre_hooks(tree: pathlib.Path) -> None:
             raise SystemExit("[!] KernelSU/kernel/Kconfig: 未找到预期的 config KSU_SUSFS 依赖行")
 
     # 6) KernelSU/kernel/feature/selinux_hide/selinux_hide_auto.c:
-    #    Linux 4.4 没有 kmemdup_nul()（4.7 引入），补一个等价 static inline 兼容实现
+    #    老 4.4（如 4.4.78）没有 kmemdup_nul()，新版 4.4.153 已回移到 include/linux/string.h，按需补齐
     se_hide = tree / "KernelSU/kernel/feature/selinux_hide/selinux_hide_auto.c"
-    if se_hide.is_file():
+    string_h = tree / "include/linux/string.h"
+    has_kmemdup_nul = string_h.is_file() and ("kmemdup_nul(" in string_h.read_text(encoding="utf-8", errors="ignore"))
+    if se_hide.is_file() and not has_kmemdup_nul:
         shs = se_hide.read_text(encoding="utf-8")
         anchor_se = "static bool ksu_selinux_hide_keep_backup __read_mostly = false;\n"
         kmemdup_compat = (
