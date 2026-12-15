@@ -4,6 +4,7 @@ name: Build ReSukiSU + SUSFS kernel for Xiaomi Mi 6 (sagit, MIUI 10 / Android 8.
 #   - 音频驱动 (CONFIG_SND_SOC_MSM8998=y) 已原生内置在 sagit-o-oss 中，无需额外 techpack/audio。
 #   - 默认内置同版本 4.4.78 (LineageOS 15.1 msm8998) 的 WLAN 驱动 (qcacld-3.0 + qca-wifi-host-cmn + fw-api)，
 #     开启 WCN3990 / Helium+ 对应配置，避免因 vermagic 不匹配导致刷完无 Wi-Fi。
+#   - 默认内置 exFAT（namjaejeon/linux-exfat-oot for-kernel-version-from-4.1.0）与 NTFS（CONFIG_NTFS_FS=y + CONFIG_NTFS_RW=y + CONFIG_FUSE_FS=y + CONFIG_NLS_UTF8=y）。
 #   - 集成 ReSukiSU (BakaSU) + SUSFS v2.4.0 (kernel 4.4 inline hook)，并显式开启 CONFIG_OVERLAY_FS=y。
 #   - 同时产出 AnyKernel3 刷机包 与 裸 Image.gz-dtb（用于本地重打包干净官版 boot.img 做 fastboot boot 测试）。
 
@@ -18,6 +19,16 @@ on:
         required: true
       builtin_wlan:
         description: "内置 4.4.78 WLAN (qcacld-3.0) 驱动（保留 MIUI 10 强烈建议开启）"
+        type: boolean
+        default: true
+        required: true
+      builtin_exfat:
+        description: "内置 exFAT 文件系统支持（namjaejeon/linux-exfat-oot，支持 UTF-8）"
+        type: boolean
+        default: true
+        required: true
+      builtin_ntfs:
+        description: "内置 NTFS 文件系统支持（CONFIG_NTFS_FS + CONFIG_NTFS_RW + CONFIG_FUSE_FS）"
         type: boolean
         default: true
         required: true
@@ -58,8 +69,13 @@ jobs:
       KERNEL_BRANCH: ${{ github.event.inputs.kernel_branch || 'sagit-o-oss' }}
       DEFCONFIG: ${{ github.event.inputs.kernel_defconfig || 'sagit_user_defconfig' }}
       BUILTIN_WLAN: ${{ github.event_name == 'workflow_dispatch' && github.event.inputs.builtin_wlan || 'true' }}
+      BUILTIN_EXFAT: ${{ github.event_name == 'workflow_dispatch' && github.event.inputs.builtin_exfat || 'true' }}
+      BUILTIN_NTFS: ${{ github.event_name == 'workflow_dispatch' && github.event.inputs.builtin_ntfs || 'true' }}
       WLAN_REPO: https://github.com/LineageOS/android_kernel_xiaomi_msm8998.git
       WLAN_REV: 335e3821382a344ae218b55ee36dd58137dab5f4
+      EXFAT_REPO: https://github.com/namjaejeon/linux-exfat-oot.git
+      EXFAT_BRANCH: for-kernel-version-from-4.1.0
+      EXFAT_REV: 68072a2dc3bf9d73e8bda9b82fa3f93a7e9ff0a5
     steps:
       - name: Checkout build scripts
         uses: actions/checkout@v4
@@ -93,6 +109,16 @@ jobs:
           git -C wlan-src checkout -q --detach FETCH_HEAD
           test "$(git -C wlan-src rev-parse HEAD)" = "$WLAN_REV"
 
+      - name: Fetch pinned namjaejeon/linux-exfat-oot driver (4.1~5.15 branch)
+        if: env.BUILTIN_EXFAT == 'true'
+        run: |
+          rm -rf exfat-src
+          git init -q exfat-src
+          git -C exfat-src remote add origin "$EXFAT_REPO"
+          git -C exfat-src fetch --depth=1 origin "$EXFAT_REV"
+          git -C exfat-src checkout -q --detach FETCH_HEAD
+          test "$(git -C exfat-src rev-parse HEAD)" = "$EXFAT_REV"
+
       - name: Clone ReSukiSU (BakaSU)
         run: |
           # ReSukiSU/ReSukiSU 已更名为 Baka-SU/BakaSU（301 重定向）
@@ -113,6 +139,10 @@ jobs:
       - name: Integrate builtin WLAN (qcacld-3.0) driver
         if: env.BUILTIN_WLAN == 'true'
         run: python3 scripts/integrate_builtin_wlan.py kernel wlan-src
+
+      - name: Integrate builtin exFAT (linux-exfat-oot) driver
+        if: env.BUILTIN_EXFAT == 'true'
+        run: python3 scripts/integrate_exfat.py kernel exfat-src
 
       - name: Configure kernel
         run: |
@@ -142,6 +172,17 @@ jobs:
               $SC --enable "$w"
             done
           fi
+          if [ "$BUILTIN_EXFAT" = "true" ]; then
+            $SC --enable EXFAT_FS
+            $SC --set-str EXFAT_DEFAULT_IOCHARSET utf8
+            $SC --enable NLS_UTF8
+          fi
+          if [ "$BUILTIN_NTFS" = "true" ]; then
+            $SC --enable NTFS_FS
+            $SC --enable NTFS_RW
+            $SC --enable FUSE_FS
+            $SC --enable NLS_UTF8
+          fi
           if [ "${{ matrix.variant }}" = "susfs" ]; then
             $SC --disable KSU_MANUAL_HOOK
             $SC --enable KSU_SUSFS
@@ -164,7 +205,16 @@ jobs:
             grep -qx 'CONFIG_QCA_CLD_WLAN=y' out/.config
             grep -qx 'CONFIG_HELIUMPLUS=y' out/.config
           fi
-          grep -E '^CONFIG_(KSU|KSU_MANUAL_HOOK|KSU_SUSFS|KALLSYMS_ALL|OVERLAY_FS|QCA_CLD_WLAN|HELIUMPLUS|SND_SOC_MSM8998)' out/.config | sort
+          if [ "$BUILTIN_EXFAT" = "true" ]; then
+            grep -qx 'CONFIG_EXFAT_FS=y' out/.config
+            grep -qx 'CONFIG_NLS_UTF8=y' out/.config
+          fi
+          if [ "$BUILTIN_NTFS" = "true" ]; then
+            grep -qx 'CONFIG_NTFS_FS=y' out/.config
+            grep -qx 'CONFIG_NTFS_RW=y' out/.config
+            grep -qx 'CONFIG_FUSE_FS=y' out/.config
+          fi
+          grep -E '^CONFIG_(KSU|KSU_MANUAL_HOOK|KSU_SUSFS|KALLSYMS_ALL|OVERLAY_FS|QCA_CLD_WLAN|HELIUMPLUS|SND_SOC_MSM8998|EXFAT_FS|EXFAT_DEFAULT_IOCHARSET|NTFS_FS|NTFS_RW|FUSE_FS|NLS_UTF8)' out/.config | sort
 
       - name: Build kernel
         run: |
@@ -175,7 +225,7 @@ jobs:
                KCFLAGS="-Wno-error -mstrict-align" HOSTCFLAGS="-fcommon"
           ls -la out/arch/arm64/boot/
 
-      - name: Verify built symbols (SUSFS + builtin WLAN)
+      - name: Verify built symbols (SUSFS + builtin WLAN + exFAT + NTFS)
         run: |
           python3 - <<'PY'
           import os, re
@@ -192,6 +242,21 @@ jobs:
               assert re.search(r"^CONFIG_HELIUMPLUS=y$", cfg, re.M), "CONFIG_HELIUMPLUS=y missing"
               assert re.search(r"\b__initcall_hdd_module_init[0-9]$", smap, re.M), "Missing builtin WLAN hdd_module_init initcall"
               print("[+] Builtin WLAN (qcacld-3.0 / WCN3990 Helium+) initcall verified")
+
+          if os.environ.get("BUILTIN_EXFAT") == "true":
+              assert re.search(r"^CONFIG_EXFAT_FS=y$", cfg, re.M), "CONFIG_EXFAT_FS=y missing"
+              assert re.search(r"^CONFIG_NLS_UTF8=y$", cfg, re.M), "CONFIG_NLS_UTF8=y missing"
+              for sym in ("init_exfat_fs", "exfat_fs_type"):
+                  assert re.search(rf"\b{sym}$", smap, re.M), f"Missing exFAT symbol: {sym}"
+              print("[+] Builtin exFAT (linux-exfat-oot + NLS_UTF8) symbols verified")
+
+          if os.environ.get("BUILTIN_NTFS") == "true":
+              assert re.search(r"^CONFIG_NTFS_FS=y$", cfg, re.M), "CONFIG_NTFS_FS=y missing"
+              assert re.search(r"^CONFIG_NTFS_RW=y$", cfg, re.M), "CONFIG_NTFS_RW=y missing"
+              assert re.search(r"^CONFIG_FUSE_FS=y$", cfg, re.M), "CONFIG_FUSE_FS=y missing"
+              for sym in ("init_ntfs_fs", "ntfs_fs_type"):
+                  assert re.search(rf"\b{sym}$", smap, re.M), f"Missing NTFS symbol: {sym}"
+              print("[+] Builtin NTFS (NTFS_FS + NTFS_RW + FUSE_FS) symbols verified")
 
           if "${{ matrix.variant }}" == "susfs":
               assert re.search(r"^CONFIG_KSU_SUSFS=y$", cfg, re.M), "CONFIG_KSU_SUSFS=y missing"
@@ -265,6 +330,8 @@ jobs:
             kernel: ${{ env.KERNEL_BRANCH }} @ ${{ env.kernel_commit }}
             ReSukiSU(BakaSU): ${{ env.ksu_commit }}
             builtin_wlan (qcacld-3.0): ${{ env.BUILTIN_WLAN }}
+            builtin_exfat (linux-exfat-oot): ${{ env.BUILTIN_EXFAT }}
+            builtin_ntfs (NTFS_FS + NTFS_RW): ${{ env.BUILTIN_NTFS }}
             variant: ${{ matrix.variant }}
             built: ${{ github.run_number }} @ ${{ github.sha }}
 
@@ -278,4 +345,6 @@ jobs:
             kernel: ${{ env.KERNEL_BRANCH }} @ ${{ env.kernel_commit }}
             ReSukiSU(BakaSU): ${{ env.ksu_commit }}
             builtin_wlan (qcacld-3.0): ${{ env.BUILTIN_WLAN }}
+            builtin_exfat (linux-exfat-oot): ${{ env.BUILTIN_EXFAT }}
+            builtin_ntfs (NTFS_FS + NTFS_RW): ${{ env.BUILTIN_NTFS }}
             variant: ${{ matrix.variant }}
