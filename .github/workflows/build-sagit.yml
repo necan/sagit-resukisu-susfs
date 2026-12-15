@@ -5,6 +5,8 @@ name: Build ReSukiSU + SUSFS kernel for Xiaomi Mi 6 (sagit, MIUI 10 / Android 8.
 #   - 默认内置同版本 4.4.78 (LineageOS 15.1 msm8998) 的 WLAN 驱动 (qcacld-3.0 + qca-wifi-host-cmn + fw-api)，
 #     开启 WCN3990 / Helium+ 对应配置，避免因 vermagic 不匹配导致刷完无 Wi-Fi。
 #   - 默认内置 exFAT（namjaejeon/linux-exfat-oot for-kernel-version-from-4.1.0）与 NTFS（CONFIG_NTFS_FS=y + CONFIG_NTFS_RW=y + CONFIG_FUSE_FS=y + CONFIG_NLS_UTF8=y）。
+#   - 默认内置 WireGuard 内核态（wireguard-linux-compat v1.0.20220627）与 Realtek r8152 新版驱动（支持 RTL8152/8153/8156/8156B 2.5G 网卡）。
+#   - 默认开启 ZRAM LZ4、USB 串口（ACM/CH341/CP210X/FTDI/PL2303）、ISO9660/UDF 以及原生 Docker/容器全套 Namespace/Cgroup 支持。
 #   - 集成 ReSukiSU (BakaSU) + SUSFS v2.4.0 (kernel 4.4 inline hook)，并显式开启 CONFIG_OVERLAY_FS=y。
 #   - 同时产出 AnyKernel3 刷机包 与 裸 Image.gz-dtb（用于本地重打包干净官版 boot.img 做 fastboot boot 测试）。
 
@@ -29,6 +31,21 @@ on:
         required: true
       builtin_ntfs:
         description: "内置 NTFS 文件系统支持（CONFIG_NTFS_FS + CONFIG_NTFS_RW + CONFIG_FUSE_FS）"
+        type: boolean
+        default: true
+        required: true
+      builtin_wireguard:
+        description: "内置 WireGuard 内核态（wireguard-linux-compat v1.0.20220627）"
+        type: boolean
+        default: true
+        required: true
+      builtin_r8152:
+        description: "内置新版 Realtek r8152 驱动（支持 RTL8152/8153/8156/8156B 2.5G 网卡）"
+        type: boolean
+        default: true
+        required: true
+      enable_containers_and_otg:
+        description: "开启 ZRAM LZ4、USB 串口、ISO/UDF 与 Docker/Linux 容器支持"
         type: boolean
         default: true
         required: true
@@ -71,11 +88,18 @@ jobs:
       BUILTIN_WLAN: ${{ github.event_name == 'workflow_dispatch' && github.event.inputs.builtin_wlan || 'true' }}
       BUILTIN_EXFAT: ${{ github.event_name == 'workflow_dispatch' && github.event.inputs.builtin_exfat || 'true' }}
       BUILTIN_NTFS: ${{ github.event_name == 'workflow_dispatch' && github.event.inputs.builtin_ntfs || 'true' }}
+      BUILTIN_WIREGUARD: ${{ github.event_name == 'workflow_dispatch' && github.event.inputs.builtin_wireguard || 'true' }}
+      BUILTIN_R8152: ${{ github.event_name == 'workflow_dispatch' && github.event.inputs.builtin_r8152 || 'true' }}
+      ENABLE_CONTAINERS_AND_OTG: ${{ github.event_name == 'workflow_dispatch' && github.event.inputs.enable_containers_and_otg || 'true' }}
       WLAN_REPO: https://github.com/LineageOS/android_kernel_xiaomi_msm8998.git
       WLAN_REV: 335e3821382a344ae218b55ee36dd58137dab5f4
       EXFAT_REPO: https://github.com/namjaejeon/linux-exfat-oot.git
       EXFAT_BRANCH: for-kernel-version-from-4.1.0
       EXFAT_REV: 68072a2dc3bf9d73e8bda9b82fa3f93a7e9ff0a5
+      WG_REPO: https://github.com/WireGuard/wireguard-linux-compat.git
+      WG_REV: 18fbcd68a35a892527345dc5679d0b2d860ee004
+      R8152_REPO: https://github.com/wget/realtek-r8152-linux.git
+      R8152_REV: 48b2c2573525e20d5038a785ab62dab4be67b19f
     steps:
       - name: Checkout build scripts
         uses: actions/checkout@v4
@@ -119,6 +143,26 @@ jobs:
           git -C exfat-src checkout -q --detach FETCH_HEAD
           test "$(git -C exfat-src rev-parse HEAD)" = "$EXFAT_REV"
 
+      - name: Fetch pinned WireGuard (wireguard-linux-compat v1.0.20220627)
+        if: env.BUILTIN_WIREGUARD == 'true'
+        run: |
+          rm -rf wg-src
+          git init -q wg-src
+          git -C wg-src remote add origin "$WG_REPO"
+          git -C wg-src fetch --depth=1 origin "$WG_REV"
+          git -C wg-src checkout -q --detach FETCH_HEAD
+          test "$(git -C wg-src rev-parse HEAD)" = "$WG_REV"
+
+      - name: Fetch pinned Realtek r8152 (RTL8152/8153/8156 2.5G) driver
+        if: env.BUILTIN_R8152 == 'true'
+        run: |
+          rm -rf r8152-src
+          git init -q r8152-src
+          git -C r8152-src remote add origin "$R8152_REPO"
+          git -C r8152-src fetch --depth=1 origin "$R8152_REV"
+          git -C r8152-src checkout -q --detach FETCH_HEAD
+          test "$(git -C r8152-src rev-parse HEAD)" = "$R8152_REV"
+
       - name: Clone ReSukiSU (BakaSU)
         run: |
           # ReSukiSU/ReSukiSU 已更名为 Baka-SU/BakaSU（301 重定向）
@@ -143,6 +187,14 @@ jobs:
       - name: Integrate builtin exFAT (linux-exfat-oot) driver
         if: env.BUILTIN_EXFAT == 'true'
         run: python3 scripts/integrate_exfat.py kernel exfat-src
+
+      - name: Integrate builtin WireGuard (wireguard-linux-compat)
+        if: env.BUILTIN_WIREGUARD == 'true'
+        run: python3 scripts/integrate_wireguard.py kernel wg-src
+
+      - name: Integrate Realtek r8152 (RTL8156 2.5G) driver
+        if: env.BUILTIN_R8152 == 'true'
+        run: python3 scripts/integrate_r8152.py kernel r8152-src
 
       - name: Configure kernel
         run: |
@@ -183,6 +235,27 @@ jobs:
             $SC --enable FUSE_FS
             $SC --enable NLS_UTF8
           fi
+          if [ "$BUILTIN_WIREGUARD" = "true" ]; then
+            $SC --enable WIREGUARD
+          fi
+          if [ "$BUILTIN_R8152" = "true" ]; then
+            $SC --enable USB_RTL8152
+          fi
+          if [ "$ENABLE_CONTAINERS_AND_OTG" = "true" ]; then
+            for f in \
+              ZRAM ZRAM_LZ4_COMPRESS CRYPTO_LZ4 \
+              USB_ACM USB_SERIAL USB_SERIAL_GENERIC \
+              USB_SERIAL_CH341 USB_SERIAL_CP210X USB_SERIAL_FTDI_SIO USB_SERIAL_PL2303 \
+              ISO9660_FS JOLIET ZISOFS UDF_FS \
+              NAMESPACES UTS_NS IPC_NS PID_NS USER_NS NET_NS SYSVIPC POSIX_MQUEUE \
+              CGROUPS CGROUP_DEVICE CGROUP_PIDS MEMCG MEMCG_SWAP MEMCG_SWAP_ENABLED \
+              BLK_CGROUP CFS_BANDWIDTH CGROUP_PERF \
+              MACVLAN IPVLAN DUMMY \
+              NETFILTER_XT_MATCH_ADDRTYPE IP_VS IP_VS_NFCT IP_VS_PROTO_TCP IP_VS_PROTO_UDP IP_VS_RR NETFILTER_XT_MATCH_IPVS \
+              EXT4_FS_POSIX_ACL DEVPTS_MULTIPLE_INSTANCES KEYS; do
+              $SC --enable "$f"
+            done
+          fi
           if [ "${{ matrix.variant }}" = "susfs" ]; then
             $SC --disable KSU_MANUAL_HOOK
             $SC --enable KSU_SUSFS
@@ -214,7 +287,18 @@ jobs:
             grep -qx 'CONFIG_NTFS_RW=y' out/.config
             grep -qx 'CONFIG_FUSE_FS=y' out/.config
           fi
-          grep -E '^CONFIG_(KSU|KSU_MANUAL_HOOK|KSU_SUSFS|KALLSYMS_ALL|OVERLAY_FS|QCA_CLD_WLAN|HELIUMPLUS|SND_SOC_MSM8998|EXFAT_FS|EXFAT_DEFAULT_IOCHARSET|NTFS_FS|NTFS_RW|FUSE_FS|NLS_UTF8)' out/.config | sort
+          if [ "$BUILTIN_WIREGUARD" = "true" ]; then
+            grep -qx 'CONFIG_WIREGUARD=y' out/.config
+          fi
+          if [ "$BUILTIN_R8152" = "true" ]; then
+            grep -qx 'CONFIG_USB_RTL8152=y' out/.config
+          fi
+          if [ "$ENABLE_CONTAINERS_AND_OTG" = "true" ]; then
+            for req in ZRAM_LZ4_COMPRESS CRYPTO_LZ4 USB_ACM USB_SERIAL_CH341 USB_SERIAL_CP210X USB_SERIAL_FTDI_SIO USB_SERIAL_PL2303 ISO9660_FS UDF_FS PID_NS USER_NS SYSVIPC CGROUP_DEVICE CGROUP_PIDS MEMCG MACVLAN IP_VS; do
+              grep -qx "CONFIG_${req}=y" out/.config
+            done
+          fi
+          grep -E '^CONFIG_(KSU|KSU_MANUAL_HOOK|KSU_SUSFS|KALLSYMS_ALL|OVERLAY_FS|QCA_CLD_WLAN|HELIUMPLUS|SND_SOC_MSM8998|EXFAT_FS|EXFAT_DEFAULT_IOCHARSET|NTFS_FS|NTFS_RW|FUSE_FS|NLS_UTF8|WIREGUARD|USB_RTL8152|ZRAM_LZ4_COMPRESS|CRYPTO_LZ4|USB_ACM|USB_SERIAL_CH341|ISO9660_FS|UDF_FS|PID_NS|USER_NS|MEMCG|MACVLAN|IP_VS)' out/.config | sort
 
       - name: Build kernel
         run: |
@@ -257,6 +341,21 @@ jobs:
               for sym in ("init_ntfs_fs", "ntfs_fs_type"):
                   assert re.search(rf"\b{sym}$", smap, re.M), f"Missing NTFS symbol: {sym}"
               print("[+] Builtin NTFS (NTFS_FS + NTFS_RW + FUSE_FS) symbols verified")
+
+          if os.environ.get("BUILTIN_WIREGUARD") == "true":
+              assert re.search(r"^CONFIG_WIREGUARD=y$", cfg, re.M), "CONFIG_WIREGUARD=y missing"
+              assert re.search(r"\bwg_mod_init$", smap, re.M), "Missing WireGuard wg_mod_init symbol"
+              print("[+] Builtin WireGuard (wireguard-linux-compat) verified")
+
+          if os.environ.get("BUILTIN_R8152") == "true":
+              assert re.search(r"^CONFIG_USB_RTL8152=y$", cfg, re.M), "CONFIG_USB_RTL8152=y missing"
+              assert re.search(r"\brtl8152_driver$", smap, re.M), "Missing Realtek r8152 driver symbol"
+              print("[+] Builtin Realtek r8152 (RTL8152/8153/8156 2.5G) verified")
+
+          if os.environ.get("ENABLE_CONTAINERS_AND_OTG") == "true":
+              for sym in ("acm_init", "ch341_open", "cp210x_open", "ftdi_open", "pl2303_open", "init_iso9660_fs", "init_udf_fs"):
+                  assert re.search(rf"\b{sym}$", smap, re.M), f"Missing OTG/FS symbol: {sym}"
+              print("[+] LZ4 ZRAM, USB serial, ISO/UDF, and Docker container support verified")
 
           if "${{ matrix.variant }}" == "susfs":
               assert re.search(r"^CONFIG_KSU_SUSFS=y$", cfg, re.M), "CONFIG_KSU_SUSFS=y missing"
@@ -332,6 +431,9 @@ jobs:
             builtin_wlan (qcacld-3.0): ${{ env.BUILTIN_WLAN }}
             builtin_exfat (linux-exfat-oot): ${{ env.BUILTIN_EXFAT }}
             builtin_ntfs (NTFS_FS + NTFS_RW): ${{ env.BUILTIN_NTFS }}
+            builtin_wireguard (wireguard-linux-compat): ${{ env.BUILTIN_WIREGUARD }}
+            builtin_r8152 (RTL8152/8153/8156 2.5G): ${{ env.BUILTIN_R8152 }}
+            containers_and_otg (LZ4/USB-Serial/ISO-UDF/Docker): ${{ env.ENABLE_CONTAINERS_AND_OTG }}
             variant: ${{ matrix.variant }}
             built: ${{ github.run_number }} @ ${{ github.sha }}
 
@@ -347,4 +449,7 @@ jobs:
             builtin_wlan (qcacld-3.0): ${{ env.BUILTIN_WLAN }}
             builtin_exfat (linux-exfat-oot): ${{ env.BUILTIN_EXFAT }}
             builtin_ntfs (NTFS_FS + NTFS_RW): ${{ env.BUILTIN_NTFS }}
+            builtin_wireguard (wireguard-linux-compat): ${{ env.BUILTIN_WIREGUARD }}
+            builtin_r8152 (RTL8152/8153/8156 2.5G): ${{ env.BUILTIN_R8152 }}
+            containers_and_otg (LZ4/USB-Serial/ISO-UDF/Docker): ${{ env.ENABLE_CONTAINERS_AND_OTG }}
             variant: ${{ matrix.variant }}
